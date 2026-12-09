@@ -40,6 +40,7 @@ optimization/
   dispatch.py              hourly priority dispatch shared by QPSO/QAOA
   qpso.py                  QPSO algorithm
   solve_microgrid_qpso.py  QPSO applied to the 24h battery schedule
+  rule_based.py            no-planning baseline (charge surplus, discharge shortfall)
   qubo.py                  QUBO built per 2-hour window
   solve_qaoa.py            QAOA (Aer sampler) + exact check
   solve_microgrid_qaoa.py  rolling-horizon QAOA schedule + comparison
@@ -74,7 +75,8 @@ python main.py                  # trains the models, writes the forecast JSON fi
 
 # phase 2 - optimization
 python simulation/run_microgrid.py           # MILP schedule (baseline)
-python simulation/run_qpso.py                # QPSO vs MILP, convergence plot
+python simulation/run_qpso.py                # QPSO vs MILP vs rule-based, convergence plot
+python simulation/run_qpso.py --wear 0.5     # same with non-linear battery wear
 
 # phase 3 - quantum
 python simulation/run_quantum_comparison.py  # MILP vs QPSO vs QAOA (~2 min)
@@ -133,6 +135,12 @@ Generation 110.4 kWh (solar 23.0 + wind 87.4), demand 103.9 kWh.
 | MILP | 140.96 | 0 | 0 | 11.27 kWh | 0.04 s |
 | QPSO | 140.96 | 0 | 0 | 11.27 kWh | ~3 s |
 | QAOA | 140.96 | 0 | 0 | 11.27 kWh | ~70-90 s |
+
+A rule-based controller with no planning scores 1004.96 and cuts the hospital
+and school, so optimization lowers the penalty by 86%.
+
+With non-linear battery wear (`P_wear` 0.5 x power^2, which the MILP can't
+model directly) the MILP plan scores 230.27 and the QPSO plan 222.35, 3.4% lower.
 
 QAOA matched the exact window optimum in 12/12 windows. Results change with
 each day's weather.
