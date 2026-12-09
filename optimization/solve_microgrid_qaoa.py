@@ -4,7 +4,7 @@ from typing import Dict, List, Any
 from optimization.microgrid_model import (
     LOAD_NAMES, battery_settings, default_loads, penalties, schedule_penalty,
 )
-from optimization.dispatch import hour_dispatch, soc_change
+from optimization.dispatch import apply_move
 from optimization.qubo import candidate_levels, build_window_qubo, decode_levels
 from optimization.solve_microgrid import solve_microgrid
 from optimization.solve_qaoa import solve_quadratic_program, solve_exact
@@ -21,7 +21,7 @@ def _hourly_demand(loads: Dict, H: int) -> List[Dict[str, float]]:
 
 
 def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
-                         reps: int = 3, shots: int = 2048, window: int = 2,
+                         reps: int = 2, shots: int = 2048, window: int = 2, restarts: int = 3,
                          use_exact: bool = False, seed: int = 42,
                          verbose: bool = True) -> Dict[str, Any]:
     """
@@ -40,6 +40,16 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
     crit_w = min(P["P_hospital_unmet"], P["P_school_unmet"]) * bat["eta_d"]
     home_w = float(params.get("store_value_factor", 0.8)) * P["P_homes_unmet"] * bat["eta_d"]
 
+    # battery energy needed at the start of each hour to cover the critical
+    # gaps still ahead, counting on the surplus that can be stored on the way
+    # (worked backwards from the end of the day)
+    need = [0.0] * (H + 1)
+    for h in range(H - 1, -1, -1):
+        crit = demand[h]["hospital"] + demand[h]["school"]
+        gap = max(0.0, crit - gen_kwh[h])
+        spare = min(max(0.0, gen_kwh[h] - sum(demand[h].values())), bat["max_c"])
+        need[h] = min(bat["capacity"], max(0.0, need[h + 1] + gap / bat["eta_d"] - spare * bat["eta_c"]))
+
     schedule = {key: [] for key in ["charge", "discharge", "soc", "curtail"] +
                 [f"{n}_{s}" for n in LOAD_NAMES for s in ("served", "unmet")]}
 
@@ -49,10 +59,10 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
 
     for w0 in range(0, H, window):
         hrs = list(range(w0, min(w0 + window, H)))
+        reserve = need[hrs[-1] + 1]
         later = range(hrs[-1] + 1, H)
-        crit_gap = sum(max(0.0, demand[h]["hospital"] + demand[h]["school"] - gen_kwh[h]) for h in later)
         any_gap = sum(max(0.0, sum(demand[h].values()) - gen_kwh[h]) for h in later)
-        reserve = min(bat["capacity"], crit_gap / bat["eta_d"])
+        crit_gap = sum(max(0.0, demand[h]["hospital"] + demand[h]["school"] - gen_kwh[h]) for h in later)
         extra_w = home_w if any_gap > crit_gap + 1e-6 else 0.0
 
         def end_value(e, reserve=reserve, extra_w=extra_w):
@@ -68,7 +78,7 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
         if use_exact:
             sol = exact
         else:
-            sol = solve_quadratic_program(qp, reps=reps, shots=shots, seed=seed + w0)
+            sol = solve_quadratic_program(qp, reps=reps, shots=shots, seed=seed + w0, restarts=restarts)
             if abs(sol["fval"] - exact["fval"]) < 1e-6:
                 matched += 1
 
@@ -77,15 +87,7 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
         windows += 1
 
         for h, lv in zip(hrs, chosen):
-            # last safety net: clip to what the battery can actually do right now
-            if lv > 0:
-                lv = min(lv, (bat["capacity"] - soc) / bat["eta_c"])
-            else:
-                lv = max(lv, -soc * bat["eta_d"])
-            res = hour_dispatch(gen_kwh[h], lv, demand[h], P)
-            soc += soc_change(res["charge"] - res["discharge"], bat["eta_c"], bat["eta_d"])
-            soc = min(max(soc, 0.0), bat["capacity"])
-
+            res, soc = apply_move(soc, gen_kwh[h], lv, demand[h], bat, P)
             for key in schedule:
                 schedule[key].append(round(soc, 6) if key == "soc" else round(res[key], 6))
 
@@ -105,13 +107,13 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
     if use_exact:
         result["method"] = "Rolling QUBO (exact eigensolver)"
     else:
-        result["method"] = f"Rolling QUBO + QAOA (reps={reps}, shots={shots})"
+        result["method"] = f"Rolling QUBO + QAOA (reps={reps}, shots={shots}, restarts={restarts})"
         result["qaoa_hit_optimum"] = f"{matched}/{windows}"
     return result
 
 
 def compare_solvers(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
-                    reps: int = 3, shots: int = 2048) -> Dict[str, Any]:
+                    reps: int = 2, shots: int = 2048, restarts: int = 3) -> Dict[str, Any]:
     print("Solving with Classical MILP...")
     classical = solve_microgrid_classical(gen_kwh, loads, battery, params)
 
@@ -119,7 +121,7 @@ def compare_solvers(gen_kwh: List[float], loads: Dict, battery: Dict, params: Di
     exact = solve_microgrid_qaoa(gen_kwh, loads, battery, params, use_exact=True, verbose=False)
 
     print("Solving with QAOA on the Aer simulator...")
-    quantum = solve_microgrid_qaoa(gen_kwh, loads, battery, params, reps=reps, shots=shots)
+    quantum = solve_microgrid_qaoa(gen_kwh, loads, battery, params, reps=reps, shots=shots, restarts=restarts)
 
     base = max(classical["total_penalty"], 1e-6)
     return {
