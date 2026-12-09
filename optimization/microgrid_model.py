@@ -14,6 +14,8 @@ DEFAULT_PENALTIES = {
     "P_homes_unmet": 10.0,
     "P_curtail": 1.0,
     "P_cycle": 0.1,
+    # battery wear per (kWh per hour)^2, grows with power; non-linear so the MILP leaves it out
+    "P_wear": 0.0,
 }
 
 LOAD_NAMES = ("hospital", "school", "homes")
@@ -116,7 +118,7 @@ def build_microgrid_model(gen_kwh: List[float], loads: Dict, battery: Dict, para
 
 
 def schedule_penalty(schedule: Dict, params: Dict) -> float:
-    """Score any schedule (MILP or QAOA) with the same objective."""
+    """Score any schedule (MILP, QPSO, QAOA) with the same objective."""
     P = penalties(params)
     return (
         P["P_hospital_unmet"] * sum(schedule["hospital_unmet_kWh"])
@@ -124,6 +126,7 @@ def schedule_penalty(schedule: Dict, params: Dict) -> float:
         + P["P_homes_unmet"] * sum(schedule["homes_unmet_kWh"])
         + P["P_curtail"] * sum(schedule["curtail_kWh"])
         + P["P_cycle"] * (sum(schedule["charge_kWh"]) + sum(schedule["discharge_kWh"]))
+        + P["P_wear"] * sum(c * c + d * d for c, d in zip(schedule["charge_kWh"], schedule["discharge_kWh"]))
     )
 
 

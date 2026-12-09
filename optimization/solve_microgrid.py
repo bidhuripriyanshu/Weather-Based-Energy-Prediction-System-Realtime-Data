@@ -1,7 +1,7 @@
 import time
 from typing import Dict, List, Any
 
-from optimization.microgrid_model import build_microgrid_model, LOAD_NAMES
+from optimization.microgrid_model import build_microgrid_model, schedule_penalty, LOAD_NAMES
 
 try:
     import pulp
@@ -38,4 +38,6 @@ def solve_microgrid(gen_kwh: List[float], loads: Dict, battery: Dict, params: Di
     for name in LOAD_NAMES:
         result[f"{name}_served_kWh"] = values(f"{name}_served")
         result[f"{name}_unmet_kWh"] = values(f"{name}_unmet")
+    # true cost of the plan, includes wear if P_wear > 0
+    result["total_penalty"] = schedule_penalty(result, params)
     return result
