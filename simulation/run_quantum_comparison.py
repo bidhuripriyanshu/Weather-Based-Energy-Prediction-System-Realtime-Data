@@ -1,94 +1,81 @@
-import json
+"""
+Phase 3 - QAOA (gate-based, Qiskit Aer simulator) vs QPSO vs classical MILP.
+
+    python simulation/run_quantum_comparison.py
+    python simulation/run_quantum_comparison.py --reps 3 --shots 2048
+"""
+import argparse
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from simulation.common import CONFIG, OUTPUTS, LOADS, load_generation, print_summary, plot_schedules
+
 from optimization.microgrid_model import load_microgrid_defaults
-from optimization.solve_microgrid_qaoa import compare_solvers
-
-
-def load_series(path: Path) -> list:
-	if not path.exists():
-		return []
-	with open(path, "r", encoding="utf-8") as f:
-		obj = json.load(f)
-	return (
-		obj.get("forecast_series_kWh")
-		or obj.get("forecast_series_kwh")
-		or obj.get("forecast_series")
-		or []
-	)
-
-
-def print_results(result: dict, method: str):
-	"""Print results for a specific method"""
-	print(f"\n=== {method.upper()} RESULTS ===")
-	print(f"Status: {result['status']}")
-	print(f"Total penalty: {result['total_penalty']:.2f}")
-	
-	# Summary statistics
-	total_hospital_unmet = sum(result['hospital_unmet_kWh'])
-	total_school_unmet = sum(result['school_unmet_kWh'])
-	total_homes_unmet = sum(result['homes_unmet_kWh'])
-	total_curtail = sum(result['curtail_kWh'])
-	
-	print(f"Hospital unmet: {total_hospital_unmet:.2f} kWh")
-	print(f"School unmet: {total_school_unmet:.2f} kWh")
-	print(f"Homes unmet: {total_homes_unmet:.2f} kWh")
-	print(f"Total curtailed: {total_curtail:.2f} kWh")
+from optimization.solve_microgrid_qpso import solve_microgrid_qpso
 
 
 def main():
-	root = Path(__file__).resolve().parent.parent
-	solar_path = root / "solar_energy_forecast.json"
-	wind_path = root / "wind_energy_forecast.json"
-	cfg_path = root / "data" / "inputs_defaults.json"
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--reps", type=int, default=3, help="QAOA layers")
+    ap.add_argument("--shots", type=int, default=2048)
+    args = ap.parse_args()
 
-	# Load microgrid defaults
-	_, loads, battery, params = load_microgrid_defaults(str(cfg_path))
+    try:
+        from optimization.solve_microgrid_qaoa import compare_solvers
+    except ImportError as err:
+        print(f"Qiskit stack not available: {err}")
+        print("Install with: pip install -r requirements.txt")
+        raise SystemExit(1)
 
-	# Load solar + wind forecasts
-	solar = load_series(solar_path)
-	wind = load_series(wind_path)
-	if solar and wind and len(solar) == 24 and len(wind) == 24:
-		gen = [float(s) + float(w) for s, w in zip(solar, wind)]
-		print("Using real solar + wind forecasts")
-	else:
-		print("Warning: Using default generation (no forecasts found)")
-		gen = [0.0] * 24
+    _, loads, battery, params = load_microgrid_defaults(str(CONFIG))
+    gen = load_generation()
 
-	# Compare classical vs quantum
-	print("=== QUANTUM vs CLASSICAL OPTIMIZATION COMPARISON ===")
-	results = compare_solvers(gen, loads, battery, params)
-	
-	# Print individual results
-	print_results(results["classical"], "Classical MILP")
-	print_results(results["quantum"], "Quantum QAOA")
-	
-	# Print comparison
-	print(f"\n=== COMPARISON ===")
-	comp = results["comparison"]
-	print(f"Classical penalty: {comp['classical_penalty']:.2f}")
-	print(f"Quantum penalty: {comp['quantum_penalty']:.2f}")
-	print(f"Quantum/Classical ratio: {comp['penalty_ratio']:.3f}")
-	print(f"Classical status: {comp['classical_status']}")
-	print(f"Quantum status: {comp['quantum_status']}")
-	
-	if comp['penalty_ratio'] < 1.1:
-		print("✅ Quantum solution is competitive with classical!")
-	elif comp['penalty_ratio'] < 2.0:
-		print("⚠️ Quantum solution is reasonable but not optimal")
-	else:
-		print("❌ Quantum solution needs tuning (try different reps/shots)")
-	
-	# Show hourly comparison for key metrics
-	print(f"\n=== HOURLY COMPARISON (SOC) ===")
-	print("Hour | Classical SOC | Quantum SOC | Difference")
-	print("-----|---------------|-------------|----------")
-	for h in range(24):
-		classical_soc = results["classical"]["soc_kWh"][h]
-		quantum_soc = results["quantum"]["soc_kWh"][h]
-		diff = abs(classical_soc - quantum_soc)
-		print(f"{h:02d}   | {classical_soc:11.2f} | {quantum_soc:9.2f} | {diff:8.2f}")
+    print("=== QUANTUM vs CLASSICAL OPTIMIZATION ===")
+    results = compare_solvers(gen, loads, battery, params, reps=args.reps, shots=args.shots)
+    print("Solving with QPSO...")
+    qpso = solve_microgrid_qpso(gen, loads, battery, params)
+
+    print_summary(results["classical"], "CLASSICAL MILP")
+    print_summary(qpso, "QPSO (quantum-inspired)")
+    print_summary(results["qubo_exact"], "QUBO SOLVED EXACTLY (check)")
+    print_summary(results["quantum"], "QAOA (quantum circuit, simulated)")
+
+    base = results["classical"]["total_penalty"]
+    rows = [("MILP", results["classical"]), ("QPSO", qpso),
+            ("QUBO exact", results["qubo_exact"]), ("QAOA", results["quantum"])]
+
+    print("\n=== COMPARISON ===")
+    print(f"{'Method':<12}{'Penalty':>10}{'vs MILP':>10}{'Hospital':>10}{'School':>9}{'Homes':>8}{'Time(s)':>9}")
+    for label, r in rows:
+        ratio = r["total_penalty"] / max(base, 1e-9)
+        unmet = [sum(r[f'{n}_unmet_kWh']) for n in LOADS]
+        print(f"{label:<12}{r['total_penalty']:>10.2f}{ratio:>9.3f}x"
+              f"{unmet[0]:>10.2f}{unmet[1]:>9.2f}{unmet[2]:>8.2f}{r['solve_time_s']:>9.2f}")
+
+    q = results["quantum"]
+    print(f"\nQAOA used {q['qubits_per_window']} qubits per window over {q['windows']} windows")
+    print(f"QAOA found the exact QUBO optimum in {q['qaoa_hit_optimum']} windows")
+
+    ratio = q["total_penalty"] / max(base, 1e-9)
+    if ratio < 1.01:
+        print("QAOA schedule matches the classical optimum.")
+    elif ratio < 2.0:
+        print("QAOA schedule is close but not optimal, try more reps or shots.")
+    else:
+        print("QAOA missed the optimum in some windows, try --reps 4.")
+
+    print("\n=== HOURLY SOC (kWh) ===")
+    print("Hour |  MILP |  QPSO |  QAOA")
+    for h in range(24):
+        print(f" {h:02d}  | {results['classical']['soc_kWh'][h]:5.2f} | {qpso['soc_kWh'][h]:5.2f} | {q['soc_kWh'][h]:5.2f}")
+
+    path = plot_schedules({"MILP": results["classical"], "QPSO": qpso, "QAOA": q}, "quantum_comparison.png")
+    if path:
+        print(f"\nPlot saved to {path}")
+    print(f"Outputs folder: {OUTPUTS}")
 
 
 if __name__ == "__main__":
-	main()
+    main()
