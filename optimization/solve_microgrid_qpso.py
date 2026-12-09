@@ -58,10 +58,13 @@ def _simulate(B: np.ndarray, gen: np.ndarray, demand: Dict[str, np.ndarray], bat
 
 
 def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
-                         n_particles: int = 50, max_iter: int = 1000, seed: int = 42) -> Dict[str, Any]:
+                         n_particles: int = 50, max_iter: int = 1000, seed: int = 42,
+                         runs: int = 3) -> Dict[str, Any]:
     """
     24h battery schedule with QPSO. Paper used 50 particles, 500 iterations and
     beta = 1.5; our problem has 24 dimensions so 1000 iterations settles better.
+    A single swarm can get unlucky and settle early, so `runs` independent
+    swarms are flown (different seeds) and the best plan is kept.
     """
     H = len(gen_kwh)
     bat = battery_settings(battery, params)
@@ -74,13 +77,18 @@ def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, param
     lower = np.full(H, -bat["max_d"])
     upper = np.full(H, bat["max_c"])
 
+    def fitness(X):
+        return _simulate(X, gen, demand, bat, P, p_violation)["fitness"]
+
     # one particle starts at "battery idle all day", a reasonable do-nothing guess
     start = time.perf_counter()
-    res = qpso(
-        lambda X: _simulate(X, gen, demand, bat, P, p_violation)["fitness"],
-        lower, upper, n_particles=n_particles, max_iter=max_iter, seed=seed,
-        init=np.zeros((1, H)),
-    )
+    res, run_scores = None, []
+    for r in range(runs):
+        out = qpso(fitness, lower, upper, n_particles=n_particles, max_iter=max_iter,
+                   seed=seed + r, init=np.zeros((1, H)))
+        run_scores.append(out["fitness"])
+        if res is None or out["fitness"] < res["fitness"]:
+            res = out
     elapsed = time.perf_counter() - start
 
     best = _simulate(res["x"][None, :], gen, demand, bat, P, p_violation)
@@ -90,6 +98,7 @@ def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, param
     result["total_penalty"] = schedule_penalty(result, params)
     result["solve_time_s"] = elapsed
     result["status"] = "Converged early" if res["iterations"] < max_iter else "Completed"
-    result["method"] = f"QPSO (particles={n_particles}, iters={res['iterations']})"
+    result["method"] = f"QPSO (particles={n_particles}, iters={res['iterations']}, best of {runs} runs)"
     result["convergence"] = res["history"]
+    result["run_scores"] = run_scores
     return result

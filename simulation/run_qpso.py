@@ -2,7 +2,7 @@
 Phase 2 - quantum-inspired optimization (QPSO) checked against the MILP baseline.
 
     python simulation/run_qpso.py
-    python simulation/run_qpso.py --particles 50 --iters 1000 --seed 7
+    python simulation/run_qpso.py --particles 50 --iters 1000 --runs 3 --seed 7
 """
 import argparse
 import sys
@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--particles", type=int, default=50)
     ap.add_argument("--iters", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--runs", type=int, default=3, help="independent swarms, best kept")
     args = ap.parse_args()
 
     _, loads, battery, params = load_microgrid_defaults(str(CONFIG))
@@ -58,7 +59,8 @@ def main():
 
     print(f"Solving with QPSO ({args.particles} particles, up to {args.iters} iterations)...")
     qp = solve_microgrid_qpso(gen, loads, battery, params,
-                              n_particles=args.particles, max_iter=args.iters, seed=args.seed)
+                              n_particles=args.particles, max_iter=args.iters, seed=args.seed,
+                              runs=args.runs)
 
     print("\n=== QPSO SCHEDULE ===")
     print_schedule(qp)
