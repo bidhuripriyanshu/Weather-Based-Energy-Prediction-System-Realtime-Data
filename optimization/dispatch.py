@@ -33,3 +33,19 @@ def hour_dispatch(gen: float, level: float, demand: Dict[str, float], P: Dict[st
         + P["P_cycle"] * (charge + discharge)
     )
     return out
+
+
+def apply_move(soc: float, gen: float, level: float, demand: Dict[str, float],
+               bat: Dict[str, float], P: Dict[str, float]):
+    """
+    One hour with real battery limits: the requested move is trimmed to what
+    the battery can take or give right now, then loads are served.
+    Returns (dispatch result, new soc).
+    """
+    if level > 0:
+        level = min(level, (bat["capacity"] - soc) / bat["eta_c"])
+    else:
+        level = max(level, -soc * bat["eta_d"])
+    res = hour_dispatch(gen, level, demand, P)
+    soc += soc_change(res["charge"] - res["discharge"], bat["eta_c"], bat["eta_d"])
+    return res, min(max(soc, 0.0), bat["capacity"])
