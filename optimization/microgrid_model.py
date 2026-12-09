@@ -126,7 +126,7 @@ def schedule_penalty(schedule: Dict, params: Dict) -> float:
         + P["P_homes_unmet"] * sum(schedule["homes_unmet_kWh"])
         + P["P_curtail"] * sum(schedule["curtail_kWh"])
         + P["P_cycle"] * (sum(schedule["charge_kWh"]) + sum(schedule["discharge_kWh"]))
-        + P["P_wear"] * sum(c * c + d * d for c, d in zip(schedule["charge_kWh"], schedule["discharge_kWh"]))
+        + P.get("P_wear", 0.0) * sum(c * c + d * d for c, d in zip(schedule["charge_kWh"], schedule["discharge_kWh"]))
     )
 
 

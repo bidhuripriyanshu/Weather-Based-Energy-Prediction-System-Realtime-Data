@@ -51,7 +51,7 @@ def _simulate(B: np.ndarray, gen: np.ndarray, demand: Dict[str, np.ndarray], bat
         + P["P_homes_unmet"] * out["homes_unmet"].sum(axis=1)
         + P["P_curtail"] * out["curtail"].sum(axis=1)
         + P["P_cycle"] * (out["charge"].sum(axis=1) + out["discharge"].sum(axis=1))
-        + P["P_wear"] * (out["charge"] ** 2 + out["discharge"] ** 2).sum(axis=1)
+        + P.get("P_wear", 0.0) * (out["charge"] ** 2 + out["discharge"] ** 2).sum(axis=1)
     )
     out["cost"] = cost
     out["fitness"] = cost + p_violation * violation
