@@ -5,10 +5,13 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, r2_score
 from sklearn.preprocessing import StandardScaler
 import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
 
 def load_and_prepare_data(file_path):
     """Load the merged CSV file and prepare it for training"""
-    df = pd.read_csv("C:/Users/HP/OneDrive/Desktop/Sem/SEM 6/EPICS/EPICS_PROJECT/Weather-Based-Energy-Prediction-System-Realtime-Data-/data/merged.csv")
+    df = pd.read_csv(file_path)
     
     # Convert date/time column to datetime format
     df['Date/Time'] = pd.to_datetime(df['Date/Time'])
@@ -146,7 +149,7 @@ def generate_hourly_forecast(model, scaler, weather_data, features, date_to_fore
 
 def main():
     # Load data from merged.csv
-    csv_file_path = "C:/Users/HP/OneDrive/Desktop/Sem/SEM 6/EPICS/EPICS_PROJECT/Weather-Based-Energy-Prediction-System-Realtime-Data-/data/merged.csv"
+    csv_file_path = ROOT / "data" / "merged.csv"
     
     try:
         df = load_and_prepare_data(csv_file_path)
@@ -206,10 +209,10 @@ def main():
     print(json.dumps(wind_output, indent=2))
     
     # Save to files
-    with open('solar_energy_forecast.json', 'w') as f:
+    with open(ROOT / 'solar_energy_forecast.json', 'w') as f:
         json.dump(solar_output, f, indent=2)
     
-    with open('wind_energy_forecast.json', 'w') as f:
+    with open(ROOT / 'wind_energy_forecast.json', 'w') as f:
         json.dump(wind_output, f, indent=2)
     
     print("\nForecasts saved to 'solar_energy_forecast.json' and 'wind_energy_forecast.json'")
