@@ -183,19 +183,20 @@ def main():
     features = prepare_features(df)
     # older rows were saved before irradiance was stored, skip them
     df = df.dropna(subset=features).reset_index(drop=True)
-    print(f"Training rows with all features: {len(df)}")
-    
-    # Train models
-    print("\nTraining Solar Energy Model...")
-    solar_model, solar_scaler = train_energy_model(df, 'solar_energy_kwh', features)
-    
-    print("Training Wind Energy Model...")
-    wind_model, wind_scaler = train_energy_model(df, 'wind_energy_kwh', features)
-    
-    # Generate forecast for the last available date
+
+    # last date is tomorrow's forecast, keep it out of training
     last_date = df['Date/Time'].max()
     forecast_date = last_date.strftime('%Y-%m-%d')
-    
+    train_df = df[df['Date/Time'].dt.date < last_date.date()]
+    print(f"Training on past hours: {train_df['Date/Time'].min()} to {train_df['Date/Time'].max()} ({len(train_df)} rows)")
+
+    # Train models
+    print("\nTraining Solar Energy Model...")
+    solar_model, solar_scaler = train_energy_model(train_df, 'solar_energy_kwh', features)
+
+    print("Training Wind Energy Model...")
+    wind_model, wind_scaler = train_energy_model(train_df, 'wind_energy_kwh', features)
+
     print(f"\nGenerating forecast for {forecast_date}...")
     
     # Generate solar energy forecast (no sun before 6 AM or after 6 PM)
