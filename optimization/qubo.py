@@ -1,113 +1,171 @@
-from typing import Dict, List
+"""
+QUBO formulation of the microgrid battery schedule, small enough for QAOA.
+
+A full 24h problem needs hundreds of qubits, so the day is split into short
+windows (2 hours by default) and solved one window at a time, carrying the
+battery state forward.
+
+Inside a window every hour has a one-hot set of binaries z[h,k], one per
+candidate battery move (positive = charging). The candidates come from the
+forecast itself: stay idle, cover only the critical loads, cover half or all
+of the shortfall, or store the surplus.
+
+Because exactly one move is picked per hour, the real hourly cost
+(unmet load penalties, curtailment, cycling) can be written as linear
+terms. The one-hot rule, battery limits and the value of energy kept for
+later become quadratic terms.
+"""
+from typing import Callable, Dict, List, Tuple
 
 from qiskit_optimization import QuadraticProgram
 
+from optimization.dispatch import hour_dispatch, soc_change
 
-def build_quadratic_program(
-	gen_kwh: List[float],
-	demand_kwh: List[float],
-	battery: Dict,
-	grid: Dict,
-	params: Dict,
-	unit_kwh: float = 1.0,
-	levels: int = 3,
-) -> QuadraticProgram:
-	"""
-	Build a simplified QuadraticProgram (QUBO-friendly) for one day.
 
-	- Discretizes per-hour battery action a[h] in {-L..0..+L} * unit_kwh via one-hot.
-	- Discretizes export/import with small bit encodings.
-	- Objective: balance mismatch^2 + penalties - revenue.
+def battery_levels(max_rate: float, steps: int = 2) -> List[float]:
+    """Plain evenly spaced levels, kept for quick experiments."""
+    unit = max_rate / steps
+    return [k * unit for k in range(-steps, steps + 1)]
 
-	Note: This is a compact template for quantum-inspired experiments; MILP is the
-	reference for feasibility.
-	"""
-	qp = QuadraticProgram()
-	H = len(gen_kwh)
-	L = levels  # e.g., 1 -> {-1,0,+1}, 2 -> {-2,-1,0,1,2}
 
-	# Battery and grid parameters (not strictly enforced as hard constraints here)
-	capacity = float(battery.get("capacity_kWh", 20.0))
-	soc0 = float(battery.get("soc0_kWh", 10.0))
-	price_sell = float(grid.get("price_sell_per_kWh", 3.0))
+def candidate_levels(gen: float, demand: Dict[str, float], bat: Dict[str, float], soc_hint: float) -> List[float]:
+    """
+    Five battery moves that actually make sense for this hour.
+    soc_hint caps discharge so the first hour of a window is always doable.
+    """
+    total = sum(demand.values())
+    critical = demand["hospital"] + demand["school"]
+    gap = max(0.0, total - gen)
+    crit_gap = max(0.0, critical - gen)
+    surplus = max(0.0, gen - total)
 
-	P_balance = float(params.get("P_balance", 10.0))
-	P_onehot = float(params.get("P_onehot", 5.0))
-	P_soc = float(params.get("P_soc_soft", 0.5))
-	P_move = float(params.get("P_move", 0.2))
+    can_give = min(bat["max_d"], soc_hint * bat["eta_d"])
+    can_take = min(bat["max_c"], (bat["capacity"] - soc_hint) / bat["eta_c"])
 
-	# Variables
-	a_vars = []
-	for h in range(H):
-		row = []
-		for k in range(-L, L + 1):
-			row.append(qp.binary_var(name=f"z_{h}_{k:+d}"))
-		a_vars.append(row)
-		x0 = qp.binary_var(name=f"s0_{h}")
-		x1 = qp.binary_var(name=f"s1_{h}")
+    half_gap = crit_gap + 0.5 * (gap - crit_gap)
+    return [
+        0.0,
+        -min(can_give, crit_gap),
+        -min(can_give, half_gap),
+        -min(can_give, gap),
+        min(can_take, surplus),
+    ]
 
-	# Build objective components
-	objective_linear = {}
-	objective_quadratic = {}
-	objective_const = 0.0
 
-	def add_quadratic_term(c, v1, v2):
-		key = (v1, v2) if v1 <= v2 else (v2, v1)
-		objective_quadratic[key] = objective_quadratic.get(key, 0.0) + c
+def build_window_qubo(
+    gen: List[float],
+    demand: List[Dict[str, float]],
+    soc_start: float,
+    bat: Dict[str, float],
+    P: Dict[str, float],
+    levels: List[List[float]],
+    end_value: Callable[[float], float] = lambda soc: 0.0,
+) -> Tuple[QuadraticProgram, Dict]:
+    """
+    gen / demand hold the hours of this window (1 or 2 hours), levels[h] the
+    moves allowed in hour h (same count for every hour).
 
-	def add_linear_term(c, v):
-		objective_linear[v] = objective_linear.get(v, 0.0) + c
+    end_value(soc) is what the energy left in the battery is worth to the rest
+    of the day. With one-hot variables any function of (move in hour 0,
+    move in hour 1) is just sum f(i, j) * z0_i * z1_j, so the end-of-window
+    battery value and the soc limits are both exact quadratic terms.
+    """
+    W = len(gen)
+    if W not in (1, 2):
+        raise ValueError("window must be 1 or 2 hours")
+    K = len(levels[0])
+    cap = bat["capacity"]
+    names = [[f"z_{h}_{k}" for k in range(K)] for h in range(W)]
 
-	# Iterate hours
-	soc_mid = capacity / 2.0 / unit_kwh
-	soc = soc0 / unit_kwh
-	for h in range(H):
-		# a[h] encoding: sum_k k * z_{h,k}
-		# one-hot penalty: (sum z - 1)^2
-		sumz = None
-		coeff_map = {}
-		for k, zvar in zip(range(-L, L + 1), a_vars[h]):
-			coeff_map[zvar.name] = float(k)
-			add_linear_term(P_onehot * (-2.0), zvar.name)
-			add_quadratic_term(P_onehot * 1.0, zvar.name, zvar.name)
-			if sumz is None:
-				sumz = zvar.name
-			else:
-				add_quadratic_term(2.0 * P_onehot, sumz, zvar.name)
-				sumz = zvar.name
+    # hourly cost and battery change for every move
+    cost = [[0.0] * K for _ in range(W)]
+    delta = [[0.0] * K for _ in range(W)]
+    for h in range(W):
+        for k, lv in enumerate(levels[h]):
+            res = hour_dispatch(gen[h], lv, demand[h], P)
+            cost[h][k] = res["cost"]
+            delta[h][k] = soc_change(res["charge"] - res["discharge"], bat["eta_c"], bat["eta_d"])
 
-		# Approximate action magnitude penalty a^2
-		for z_i, k_i in zip(a_vars[h], range(-L, L + 1)):
-			for z_j, k_j in zip(a_vars[h], range(-L, L + 1)):
-				coef = P_move * (k_i * k_j)
-				add_quadratic_term(coef, z_i.name, z_j.name)
+    def bad_soc(x):
+        return x < -1e-9 or x > cap + 1e-9
 
-		# Sell bits
-		s0 = f"s0_{h}"; s1 = f"s1_{h}"
-		# Revenue: - price_sell * (s0 + 2*s1)
-		add_linear_term(-price_sell * unit_kwh, s0)
-		add_linear_term(-2.0 * price_sell * unit_kwh, s1)
+    # combined end-of-window term and feasibility for each combination of moves
+    combos = [(i,) for i in range(K)] if W == 1 else [(i, j) for i in range(K) for j in range(K)]
+    pair_term, pair_bad = {}, {}
+    for c in combos:
+        soc = soc_start
+        bad = False
+        for h, k in enumerate(c):
+            soc += delta[h][k]
+            bad = bad or bad_soc(soc)
+        pair_term[c] = -end_value(min(max(soc, 0.0), cap))
+        pair_bad[c] = bad
 
-		# Balance mismatch^2 term
-		gen = gen_kwh[h] / unit_kwh
-		dem = demand_kwh[h] / unit_kwh
-		# mismatch = dem + sell - gen + a
-		# Expand (mismatch)^2 as quadratic over binaries
-		# Linear parts
-		add_linear_term(P_balance * 1.0 * (dem - gen) * 0.0, s0)  # kept simple
-		# Quadratic interaction with action variables
-		for z_i, k_i in zip(a_vars[h], range(-L, L + 1)):
-			# (dem - gen)*k_i*z_i  -> linear term
-			add_linear_term(P_balance * 2.0 * (dem - gen) * k_i, z_i.name)
+    # shift so every pair term is >= 0, otherwise picking two moves in one
+    # hour would "collect" the battery value twice and beat the one-hot penalty
+    base = min(pair_term.values())
+    pair_term = {c: v - base for c, v in pair_term.items()}
 
-		# Soc soft penalty (keep near mid)
-		soc_expr_coeff = 0.0
-		for z_i, k_i in zip(a_vars[h], range(-L, L + 1)):
-			# soc_{h+1} = soc + k_i
-			# (soc - soc_mid)^2 -> soc terms constant w.r.t decision; cross terms add linear
-			add_linear_term(P_soc * 2.0 * (soc - soc_mid) * k_i, z_i.name)
-		soc += 0.0  # approximate propagation in soft penalty
+    # penalty has to beat any possible gain from breaking a rule
+    spread = sum(max(row) - min(row) for row in cost)
+    spread += max(pair_term.values())
+    A = 2.0 * spread + 10.0
 
-	# Register objective
-	qp.minimize(linear=objective_linear, quadratic=objective_quadratic, constant=objective_const)
-	return qp
+    linear: Dict[str, float] = {}
+    quadratic: Dict[Tuple[str, str], float] = {}
+    constant = base
+
+    def add_lin(v, c):
+        linear[v] = linear.get(v, 0.0) + c
+
+    def add_quad(u, v, c):
+        key = (u, v) if u < v else (v, u)
+        quadratic[key] = quadratic.get(key, 0.0) + c
+
+    for h in range(W):
+        # A * (sum_k z - 1)^2  ->  -A*z_k  +  2A*z_i*z_j  +  A
+        constant += A
+        for k in range(K):
+            add_lin(names[h][k], cost[h][k] - A)
+            for j in range(k + 1, K):
+                add_quad(names[h][k], names[h][j], 2.0 * A)
+
+    for c in combos:
+        extra = pair_term[c] + (A if pair_bad[c] else 0.0)
+        if W == 1:
+            add_lin(names[0][c[0]], extra)
+        else:
+            add_quad(names[0][c[0]], names[1][c[1]], extra)
+
+    qp = QuadraticProgram(name="microgrid_window")
+    for row in names:
+        for v in row:
+            qp.binary_var(name=v)
+
+    # scale so the biggest coefficient is ~1, QAOA angles behave better
+    scale = max([abs(c) for c in linear.values()] + [abs(c) for c in quadratic.values()] + [1.0])
+    qp.minimize(
+        linear={k: v / scale for k, v in linear.items()},
+        quadratic={k: v / scale for k, v in quadratic.items()},
+        constant=constant / scale,
+    )
+
+    meta = {"names": names, "levels": levels, "scale": scale, "penalty": A}
+    return qp, meta
+
+
+def decode_levels(x, meta) -> Tuple[List[float], bool]:
+    """Turn a bitstring back into one battery level per hour."""
+    names, levels = meta["names"], meta["levels"]
+    flat = [v for row in names for v in row]
+    bits = dict(zip(flat, x))
+
+    chosen, valid = [], True
+    for row in names:
+        picked = [k for k, v in enumerate(row) if round(bits[v]) == 1]
+        if len(picked) == 1:
+            chosen.append(levels[len(chosen)][picked[0]])
+        else:
+            chosen.append(0.0)  # broken one-hot -> stay idle
+            valid = False
+    return chosen, valid
