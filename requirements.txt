@@ -13,3 +13,8 @@ qiskit==1.4.2
 qiskit-aer==0.17.1
 qiskit-algorithms==0.3.1
 qiskit-optimization==0.6.1
+
+# notebook (jupyter-notebook/phase2_microgrid_optimization.ipynb)
+notebook>=7.0
+ipykernel>=6.29
+nbconvert>=7.0
