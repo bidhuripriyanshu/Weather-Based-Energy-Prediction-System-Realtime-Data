@@ -9,7 +9,7 @@ except ImportError:  # type: ignore
 
 def build_milp_model(gen_kwh: List[float], demand_kwh: List[float], battery: Dict, grid: Dict, params: Dict) -> Tuple[object, Dict[str, List[object]]]:
 	"""
-	Create a MILP model (Person 1 deliverable) without solving it.
+	Grid-connected variant of the scheduling model (buy/sell allowed).
 
 	Variables per hour h:
 	- charge[h]      >=0 (kWh)
@@ -56,7 +56,8 @@ def build_milp_model(gen_kwh: List[float], demand_kwh: List[float], battery: Dic
 	discharge = [pulp.LpVariable(f"discharge_{h}", lowBound=0) for h in range(H)]
 	g_import = [pulp.LpVariable(f"grid_import_{h}", lowBound=0) for h in range(H)]
 	g_export = [pulp.LpVariable(f"grid_export_{h}", lowBound=0) for h in range(H)]
-	soc = [pulp.LpVariable(f"soc_{h}", lowBound=0, upBound=capacity) for h in range(H)]
+	# one extra soc entry so the last hour is also tracked
+	soc = [pulp.LpVariable(f"soc_{h}", lowBound=0, upBound=capacity) for h in range(H + 1)]
 	unmet = [pulp.LpVariable(f"unmet_{h}", lowBound=0) for h in range(H)]
 	curtail = [pulp.LpVariable(f"curtail_{h}", lowBound=0) for h in range(H)]
 
@@ -76,9 +77,7 @@ def build_milp_model(gen_kwh: List[float], demand_kwh: List[float], battery: Dic
 		model += g_export[h] <= export_limit
 		model += g_import[h] <= import_limit
 
-		# SoC dynamics except last hour
-		if h < H - 1:
-			model += soc[h + 1] == soc[h] + eta_c * charge[h] - discharge[h] / max(eta_d, 1e-6)
+		model += soc[h + 1] == soc[h] + eta_c * charge[h] - discharge[h] * (1.0 / max(eta_d, 1e-6))
 
 	# Objective
 	cost = []
@@ -96,7 +95,7 @@ def build_milp_model(gen_kwh: List[float], demand_kwh: List[float], battery: Dic
 		"discharge": discharge,
 		"grid_import": g_import,
 		"grid_export": g_export,
-		"soc": soc,
+		"soc": soc[1:],
 		"unmet": unmet,
 		"curtail": curtail,
 	}
