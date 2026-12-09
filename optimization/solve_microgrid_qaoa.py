@@ -33,16 +33,11 @@ def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, param
     P = penalties(params)
     demand = _hourly_demand(loads, H)
 
-    # value of energy left in the battery after a window:
-    #  - the first `reserve` kWh will cover critical loads later -> worth a lot
-    #  - anything above that can only help homes -> worth a bit less than
-    #    serving homes right now, so the battery isn't hoarded for nothing
+    # stored energy: reserve for hospital/school is worth a lot, the rest a bit less than homes
     crit_w = min(P["P_hospital_unmet"], P["P_school_unmet"]) * bat["eta_d"]
     home_w = float(params.get("store_value_factor", 0.8)) * P["P_homes_unmet"] * bat["eta_d"]
 
-    # battery energy needed at the start of each hour to cover the critical
-    # gaps still ahead, counting on the surplus that can be stored on the way
-    # (worked backwards from the end of the day)
+    # reserve needed at each hour for later critical gaps, worked backwards
     need = [0.0] * (H + 1)
     for h in range(H - 1, -1, -1):
         crit = demand[h]["hospital"] + demand[h]["school"]

@@ -60,12 +60,7 @@ def _simulate(B: np.ndarray, gen: np.ndarray, demand: Dict[str, np.ndarray], bat
 def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
                          n_particles: int = 50, max_iter: int = 1000, seed: int = 42,
                          runs: int = 3) -> Dict[str, Any]:
-    """
-    24h battery schedule with QPSO. Paper used 50 particles, 500 iterations and
-    beta = 1.5; our problem has 24 dimensions so 1000 iterations settles better.
-    A single swarm can get unlucky and settle early, so `runs` independent
-    swarms are flown (different seeds) and the best plan is kept.
-    """
+    """24h battery schedule with QPSO, best of `runs` swarms (different seeds)."""
     H = len(gen_kwh)
     bat = battery_settings(battery, params)
     P = penalties(params)
@@ -80,7 +75,7 @@ def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, param
     def fitness(X):
         return _simulate(X, gen, demand, bat, P, p_violation)["fitness"]
 
-    # one particle starts at "battery idle all day", a reasonable do-nothing guess
+    # one particle starts with the battery idle all day
     start = time.perf_counter()
     res, run_scores = None, []
     for r in range(runs):

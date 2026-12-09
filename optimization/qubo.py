@@ -85,12 +85,10 @@ def build_window_qubo(
             total += res["cost"]
         score[c] = total - end_value(soc)
 
-    # shift so every term is >= 0, otherwise picking two moves in one hour
-    # could "collect" a negative score twice and beat the one-hot penalty
+    # keep terms >= 0 so breaking one-hot can't pay off
     base = min(score.values())
     score = {c: v - base for c, v in score.items()}
 
-    # one-hot penalty has to beat any possible gain from breaking the rule
     A = 2.0 * max(score.values()) + 10.0
 
     linear: Dict[str, float] = {}

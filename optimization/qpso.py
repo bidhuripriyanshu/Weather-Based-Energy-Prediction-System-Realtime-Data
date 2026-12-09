@@ -82,8 +82,7 @@ def qpso(
             gbest, gbest_fit = pbest[g].copy(), float(pbest_fit[g])
 
         history.append(gbest_fit)
-        # only allow the early stop once beta has come down a fair bit,
-        # early on the swarm is still exploring and can sit flat for a while
+        # no early stop in the first half, the swarm is still exploring
         if stale >= patience and it >= max_iter // 2:
             break
 
