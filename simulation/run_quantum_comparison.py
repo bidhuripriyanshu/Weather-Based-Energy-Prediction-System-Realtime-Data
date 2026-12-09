@@ -2,7 +2,7 @@
 Phase 3 - QAOA (gate-based, Qiskit Aer simulator) vs QPSO vs classical MILP.
 
     python simulation/run_quantum_comparison.py
-    python simulation/run_quantum_comparison.py --reps 3 --shots 2048
+    python simulation/run_quantum_comparison.py --reps 2 --shots 2048 --restarts 3
 """
 import argparse
 import sys
@@ -18,8 +18,9 @@ from optimization.solve_microgrid_qpso import solve_microgrid_qpso
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--reps", type=int, default=3, help="QAOA layers")
+    ap.add_argument("--reps", type=int, default=2, help="QAOA layers")
     ap.add_argument("--shots", type=int, default=2048)
+    ap.add_argument("--restarts", type=int, default=3, help="QAOA runs per window, best kept")
     args = ap.parse_args()
 
     try:
@@ -33,7 +34,8 @@ def main():
     gen = load_generation()
 
     print("=== QUANTUM vs CLASSICAL OPTIMIZATION ===")
-    results = compare_solvers(gen, loads, battery, params, reps=args.reps, shots=args.shots)
+    results = compare_solvers(gen, loads, battery, params, reps=args.reps, shots=args.shots,
+                              restarts=args.restarts)
     print("Solving with QPSO...")
     qpso = solve_microgrid_qpso(gen, loads, battery, params)
 
@@ -62,9 +64,9 @@ def main():
     if ratio < 1.01:
         print("QAOA schedule matches the classical optimum.")
     elif ratio < 2.0:
-        print("QAOA schedule is close but not optimal, try more reps or shots.")
+        print("QAOA schedule is close but not optimal, try more --restarts or --shots.")
     else:
-        print("QAOA missed the optimum in some windows, try --reps 4.")
+        print("QAOA missed the optimum in some windows, try --restarts 5.")
 
     print("\n=== HOURLY SOC (kWh) ===")
     print("Hour |  MILP |  QPSO |  QAOA")
