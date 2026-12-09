@@ -29,10 +29,10 @@ Open-Meteo API -> merged.csv -> Random Forest (solar, wind) -> 24h forecast
 ```
 data/
   merged.csv               historical + latest weather (training data)
-  realtime.csv             last API pull
+  realtime.csv             tomorrow's forecast from the last API pull
   inputs_defaults.json     loads, battery, penalties, grid prices
 main.py                    phase 1: train models, write forecast JSON files
-weather_forecast.py        phase 1: fetch tomorrow's weather (needs internet)
+weather_forecast.py        phase 1: live Open-Meteo pull, 30 days history + tomorrow
 solar_energy_forecast.json / wind_energy_forecast.json   phase 1 output
 optimization/
   microgrid_model.py       MILP model (PuLP)
@@ -45,7 +45,9 @@ optimization/
   solve_microgrid_qaoa.py  rolling-horizon QAOA schedule + comparison
   model.py, solve_milp.py  grid-connected variant (buy/sell allowed)
 simulation/                runnable scripts, results go to outputs/
-docs/                      phase 2 and phase 3 reports (.docx)
+jupyter-notebook/
+  phase2_microgrid_optimization.ipynb   all of phase 2 in one notebook
+docs/                      phase 2/3 reports, phase 2 team guide (.docx), images/
 ```
 
 ## Setup
@@ -67,7 +69,7 @@ wheels (pandas 3, PuLP 4, Qiskit 2) are blocked, the pinned ones load fine.
 
 ```bash
 # phase 1 - forecast
-python weather_forecast.py      # optional, pulls tomorrow's weather into data/
+python weather_forecast.py      # live weather (add --past-days 60 for more history)
 python main.py                  # trains the models, writes the forecast JSON files
 
 # phase 2 - optimization
@@ -75,7 +77,13 @@ python simulation/run_microgrid.py           # MILP schedule (baseline)
 python simulation/run_qpso.py                # QPSO vs MILP, convergence plot
 
 # phase 3 - quantum
-python simulation/run_quantum_comparison.py  # MILP vs QPSO vs QAOA (~1-2 min)
+python simulation/run_quantum_comparison.py  # MILP vs QPSO vs QAOA (~2 min)
+```
+
+Or run all of phase 2 in the notebook (live data, diagrams and charts):
+
+```bash
+python -m notebook jupyter-notebook/phase2_microgrid_optimization.ipynb
 ```
 
 Every script also works as a module, e.g. `python -m simulation.run_qpso`.
@@ -107,23 +115,32 @@ All weights live in `data/inputs_defaults.json`.
 24 battery set-points directly. Each particle moves to
 `x = p ± β·|mbest − x|·ln(1/u)` with `p = φ·pbest + (1−φ)·gbest`; 50 particles,
 β going from 1.5 down to 0.5, constraint violations handled with penalties.
+Three independent swarms are run and the best plan is kept (`--runs`).
 
 **QAOA** works on 2-hour windows. Each hour has 5 candidate battery moves
-(one-hot, 10 qubits per window). Hourly costs are linear terms; the one-hot
-rule, battery limits and the value of energy kept for later are quadratic
-terms. QAOA (3 layers, COBYLA, 2048 shots) runs on the Aer simulator and every
-window is also solved exactly to check the answer.
+(one-hot, 10 qubits per window). All 25 move pairs are simulated with the
+real battery limits and their cost, minus the value of the energy left over,
+goes on the pair terms; the reserve for later hours is worked out backwards
+from the end of the day. QAOA (p = 2, 3 restarts, COBYLA, 2048 shots) runs on
+the Aer simulator and every window is also solved exactly to check the answer.
 
-## Sample result (forecast for 2025-09-21)
+## Sample result (live Open-Meteo forecast for 2026-12-11)
+
+Generation 110.4 kWh (solar 22.8 + wind 87.6), demand 103.9 kWh.
 
 | Method | Penalty | Hospital unmet | School unmet | Homes unmet | Time |
 |--------|--------:|------:|------:|------:|-----:|
-| MILP | 146.88 | 0 | 0 | 14.33 kWh | 0.05 s |
-| QPSO | 147.05 | 0 | 0 | 14.34 kWh | ~1.5 s |
-| QAOA | 146.88 | 0 | 0 | 14.33 kWh | ~60 s |
+| MILP | 142.06 | 0 | 0 | 11.37 kWh | 0.04 s |
+| QPSO | 142.06 | 0 | 0 | 11.37 kWh | ~3 s |
+| QAOA | 142.06 | 0 | 0 | 11.37 kWh | ~70-90 s |
+
+QAOA matched the exact window optimum in 12/12 windows. Results change with
+each day's weather.
 
 ## Data notes
 
-- Real generation logs are not available, so training targets are synthetic:
-  solar from cloud cover and temperature during 6 AM - 6 PM, wind from wind speed cubed.
+- Weather is real (Open-Meteo). Real generation logs are not available, so the
+  training targets are computed from it: solar from irradiance x 30 m2 x 18 %
+  (hot-panel derate, zero outside 6 AM - 6 PM), wind from wind speed cubed.
+  That is why R2 is close to 1.
 - `data/weather_last_year_data .csv` is the older dataset used in the notebook.
