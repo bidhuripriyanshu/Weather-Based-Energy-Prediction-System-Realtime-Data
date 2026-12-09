@@ -1,367 +1,129 @@
-# Weather-Based Energy Prediction System
+# Weather-Based Energy Prediction and Microgrid Management System
 
-
-A comprehensive machine learning system that predicts solar and wind energy generation based on real-time weather data, following the flowchart process outlined in the project requirements
-
-
-## 🌟 System Overview
-This system implements a complete weather-based energy prediction pipeline that:
-
-
-1. **Fetches real-time weather data** from Open-Meteo API
-2. **Cleans and processes historical CSV data** for model training
-3. **Trains machine learning models** for solar and wind energy prediction
-4. **Generates hourly energy predictions** using real-time weather inputs
-5. **Provides comprehensive model evaluation** and performance analysis
-
-
-## 🏗️ System Architecture
-
-
-The system follows the exact process flow from the flowchart:
-
+Predicts tomorrow's solar and wind generation from weather data, then decides
+hour by hour how that energy (plus a battery) is shared between a hospital,
+a school and 100 homes. The schedule is solved three ways: a classical MILP,
+a quantum-inspired swarm optimizer (QPSO) and a gate-based quantum algorithm
+(QAOA) running on the Qiskit simulator.
 
 ```
-API (Real-time Weather Data) → CSV Update → Data Cleaning → Model Training → Energy Prediction
-     ↓
-Weather Parameters: Temperature, Wind Speed, Solar Irradiance, Humidity, Cloud Cover
-     ↓
-Hourly Energy Predictions: Solar (kW/h) + Total Energy (kW/h)
+Open-Meteo API -> merged.csv -> Random Forest (solar, wind) -> 24h forecast
+                                                                   |
+               battery + priority loads (hospital > school > homes)
+                                                                   v
+                      MILP (exact)  |  QPSO (quantum-inspired)  |  QAOA (quantum)
+                                                                   v
+                                    24h energy plan + comparison
 ```
 
-## 📁 Project Structure
+## Phases
+
+| Phase | What | Files |
+|------|------|-------|
+| 1 | Weather data + Random Forest forecast of solar and wind | `weather_forecast.py`, `main.py` |
+| 2 | Microgrid optimization: MILP baseline + QPSO | `optimization/microgrid_model.py`, `optimization/solve_microgrid.py`, `optimization/qpso.py`, `optimization/solve_microgrid_qpso.py`, `simulation/run_microgrid.py`, `simulation/run_qpso.py` |
+| 3 | QUBO + QAOA on Qiskit Aer, benchmarked against phase 2 | `optimization/qubo.py`, `optimization/solve_qaoa.py`, `optimization/solve_microgrid_qaoa.py`, `simulation/run_quantum_comparison.py` |
+
+## Project structure
 
 ```
-weather-prediction-model/
-├── Data/
-│   ├── weather_last_year_data .csv          # Historical training data
-│   ├── cleaned_weather_data.csv             # Processed historical data
-│   └── weather.csv                          # Additional weather data
-├── weather_forecast.py                      # Original weather data fetcher
-├── weather_energy_prediction_model.py       # Main prediction model
-├── data_preprocessing.py                    # Data cleaning and preprocessing
-├── model_evaluation.py                      # Model performance evaluation
-├── requirements.txt                         # Python dependencies
-└── README.md                               # This file
+data/
+  merged.csv               historical + latest weather (training data)
+  realtime.csv             last API pull
+  inputs_defaults.json     loads, battery, penalties, grid prices
+main.py                    phase 1: train models, write forecast JSON files
+weather_forecast.py        phase 1: fetch tomorrow's weather (needs internet)
+solar_energy_forecast.json / wind_energy_forecast.json   phase 1 output
+optimization/
+  microgrid_model.py       MILP model (PuLP)
+  solve_microgrid.py       solves it with CBC
+  dispatch.py              hourly priority dispatch shared by QPSO/QAOA
+  qpso.py                  QPSO algorithm
+  solve_microgrid_qpso.py  QPSO applied to the 24h battery schedule
+  qubo.py                  QUBO built per 2-hour window
+  solve_qaoa.py            QAOA (Aer sampler) + exact check
+  solve_microgrid_qaoa.py  rolling-horizon QAOA schedule + comparison
+  model.py, solve_milp.py  grid-connected variant (buy/sell allowed)
+simulation/                runnable scripts, results go to outputs/
+docs/                      phase 2 and phase 3 reports (.docx)
+```
 
+## Setup
 
-## 🚀 Quick Start
-
-
-### 1. Install Dependencies
-
+Python 3.10 - 3.13 (3.13 tested on Windows 11).
 
 ```bash
-
+python -m venv .venv
+.venv\Scripts\activate          # Windows
+# source .venv/bin/activate     # Linux / macOS
 pip install -r requirements.txt
 ```
 
+Versions are pinned on purpose: `qiskit-algorithms 0.3.1` needs Qiskit 1.x and
+the V1 Aer sampler. On Windows with Smart App Control turned on, some newer
+wheels (pandas 3, PuLP 4, Qiskit 2) are blocked, the pinned ones load fine.
 
-### 2. Run the Complete Pipeline
-
-
-```bash
-python weather_energy_prediction_model.py
-```
-This will:
-- Fetch real-time weather data from API
-- Clean historical CSV data
-- Train solar and wind energy models
-- Generate hourly energy predictions
-- Save the trained model
-
-### 3. Run Data Preprocessing (Optional)
+## How to run
 
 ```bash
-python data_preprocessing.py
+# phase 1 - forecast
+python weather_forecast.py      # optional, pulls tomorrow's weather into data/
+python main.py                  # trains the models, writes the forecast JSON files
+
+# phase 2 - optimization
+python simulation/run_microgrid.py           # MILP schedule (baseline)
+python simulation/run_qpso.py                # QPSO vs MILP, convergence plot
+
+# phase 3 - quantum
+python simulation/run_quantum_comparison.py  # MILP vs QPSO vs QAOA (~1-2 min)
 ```
 
-This will:
-- Clean and analyze historical data
-- Create additional features
-- Generate data distribution visualizations
-- Save cleaned data for model training
+Every script also works as a module, e.g. `python -m simulation.run_qpso`.
+CSV schedules and PNG charts are written to `outputs/`.
 
-### 4. Evaluate Model Performance (After Training)
+## Optimization model
 
-```bash
-python model_evaluation.py
+Every hour `t`:
+
+```
+generation + discharge = charge + hospital + school + homes + curtailment
+soc[t+1] = soc[t] + 0.975 * charge - discharge / 0.975
+0 <= soc <= 20 kWh,  charge, discharge <= 5 kW,  no charge and discharge together (binary)
 ```
 
-This will:
-- Load the trained model
-- Evaluate performance metrics
-- Generate performance visualizations
-- Create a comprehensive performance report
+Objective (minimised):
 
-## 🔧 System Components
+| Term | Weight |
+|------|--------|
+| Hospital unmet load | 1000 |
+| School unmet load | 100 |
+| Homes unmet load | 10 |
+| Curtailment | 1 |
+| Battery cycling | 0.1 |
 
-### 1. Main Prediction Model (`weather_energy_prediction_model.py`)
+All weights live in `data/inputs_defaults.json`.
 
-**Class: `WeatherEnergyPredictionModel`**
+**QPSO** (Sun et al. 2004; Paul et al., *Sci. Rep.* 15:5843, 2025) searches the
+24 battery set-points directly. Each particle moves to
+`x = p ± β·|mbest − x|·ln(1/u)` with `p = φ·pbest + (1−φ)·gbest`; 50 particles,
+β going from 1.5 down to 0.5, constraint violations handled with penalties.
 
-**Key Methods:**
-- `fetch_realtime_weather_data()`: Fetches weather data from Open-Meteo API
-- `clean_csv_data()`: Cleans historical CSV data
-- `train_model()`: Trains Random Forest models for solar and wind energy
-- `predict_energy()`: Makes energy predictions using real-time weather data
-- `run_complete_pipeline()`: Executes the complete workflow
+**QAOA** works on 2-hour windows. Each hour has 5 candidate battery moves
+(one-hot, 10 qubits per window). Hourly costs are linear terms; the one-hot
+rule, battery limits and the value of energy kept for later are quadratic
+terms. QAOA (3 layers, COBYLA, 2048 shots) runs on the Aer simulator and every
+window is also solved exactly to check the answer.
 
-**Features:**
-- Dual model approach (solar + wind energy)
-- Real-time weather data integration
-- Automatic feature engineering
-- Model persistence and loading
+## Sample result (forecast for 2025-09-21)
 
-### 2. Data Preprocessing (`data_preprocessing.py`)
+| Method | Penalty | Hospital unmet | School unmet | Homes unmet | Time |
+|--------|--------:|------:|------:|------:|-----:|
+| MILP | 146.88 | 0 | 0 | 14.33 kWh | 0.05 s |
+| QPSO | 147.05 | 0 | 0 | 14.34 kWh | ~1.5 s |
+| QAOA | 146.88 | 0 | 0 | 14.33 kWh | ~60 s |
 
-**Key Functions:**
-- `load_and_explore_data()`: Loads and explores historical data
-- `clean_data()`: Removes missing values, duplicates, and outliers
-- `create_features()`: Creates interaction and efficiency features
-- `encode_categorical_variables()`: Encodes categorical variables
-- `analyze_data_distribution()`: Creates data distribution visualizations
-- `analyze_correlations()`: Creates correlation heatmaps
+## Data notes
 
-### 3. Model Evaluation (`model_evaluation.py`)
-
-**Class: `ModelEvaluator`**
-
-**Key Methods:**
-- `evaluate_model_performance()`: Calculates performance metrics
-- `create_performance_visualizations()`: Creates prediction vs actual plots
-- `create_feature_importance_plot()`: Shows feature importance analysis
-- `generate_performance_report()`: Creates comprehensive performance report
-
-## 📊 Data Requirements
-
-### Input Data Format
-
-The system expects historical data with the following columns:
-
-| Column | Description | Type |
-|--------|-------------|------|
-| Source_Type | Energy source (Solar/Wind) | Categorical |
-| Solar_Irradiance | Solar radiation intensity (W/m²) | Numerical |
-| Wind_Speed | Wind speed (m/s) | Numerical |
-| Ambient_Temperature | Air temperature (°C) | Numerical |
-| Humidity | Relative humidity (%) | Numerical |
-| Cloud_Cover | Cloud coverage (%) | Numerical |
-| Panel_Area | Solar panel area (m²) | Numerical |
-| Blade_Length | Wind turbine blade length (m) | Numerical |
-| Storage_Capacity | Energy storage capacity | Numerical |
-| Maintenance_Schedule | Maintenance schedule | Numerical |
-| Energy_Output_Class | Energy output classification | Categorical |
-
-### Real-time Weather Data
-
-The system fetches real-time weather data including:
-- Temperature (°C)
-- Wind Speed (m/s)
-- Solar Irradiance (W/m²)
-- Humidity (%)
-- Cloud Cover (%)
-
-## 🎯 Model Architecture
-
-### Algorithm
-- **Random Forest Regressor** for both solar and wind energy prediction
-- Separate models for solar and wind energy generation
-- Feature scaling using StandardScaler
-- Categorical encoding using LabelEncoder
-
-### Features
-- **Base Features**: Solar_Irradiance, Wind_Speed, Ambient_Temperature, Humidity, Cloud_Cover, Panel_Area, Blade_Length
-- **Engineered Features**: Temperature_Squared, Humidity_Temperature_Interaction, Solar_Wind_Interaction
-- **Categorical Features**: Source_Type_Encoded
-
-### Target Variables
-- **Solar Energy**: Solar_Irradiance × Panel_Area × Efficiency_Factor
-- **Wind Energy**: Wind_Speed³ × Blade_Length × Power_Coefficient
-
-## 📈 Output and Results
-
-### Energy Predictions
-
-The system generates hourly predictions in the format:
-
-| Datetime | Predicted_Solar_kWh | Predicted_Energy_kWh |
-|----------|---------------------|----------------------|
-| 2024-01-15 09:00 | 25.0 | 35.0 |
-| 2024-01-15 10:00 | 40.0 | 50.0 |
-| ... | ... | ... |
-
-### Generated Files
-
-1. **Real-time weather data**: `weather_forecast_YYYY-MM-DD.csv`
-2. **Energy predictions**: `energy_predictions_YYYYMMDD_HHMMSS.csv`
-3. **Trained model**: `weather_energy_model.pkl`
-4. **Cleaned data**: `Data/cleaned_weather_data.csv`
-5. **Visualizations**: 
-   - `data_distribution_analysis.png`
-   - `correlation_heatmap.png`
-   - `model_performance_analysis.png`
-   - `feature_importance_analysis.png`
-6. **Reports**: `model_performance_report.txt`
-
-## 🔄 Workflow Process
-
-### Step 1: Data Ingestion
-- Fetch real-time weather data from Open-Meteo API
-- Update CSV with latest weather information
-
-### Step 2: Data Cleaning
-- Remove missing values and duplicates
-- Handle outliers using IQR method
-- Create additional engineered features
-- Encode categorical variables
-
-### Step 3: Model Training
-- Split data into training and testing sets
-- Scale features using StandardScaler
-- Train Random Forest models for solar and wind energy
-- Evaluate model performance
-
-### Step 4: Real-time Prediction
-- Use trained models with real-time weather data
-- Generate hourly energy predictions
-- Save predictions to CSV file
-
-## 🎛️ Configuration
-
-### Location Settings
-```python
-# In weather_energy_prediction_model.py
-latitude = 23.077080    # Your location latitude
-longitude = 76.85131    # Your location longitude
-```
-
-### Model Parameters
-```python
-# Random Forest parameters
-n_estimators = 100      # Number of trees
-random_state = 42       # Random seed for reproducibility
-test_size = 0.2         # Test set size (20%)
-```
-
-### Feature Engineering
-```python
-# Efficiency factors
-solar_efficiency = 0.15     # Solar panel efficiency
-wind_power_coefficient = 0.4  # Wind turbine power coefficient
-```
-
-## 📊 Performance Metrics
-
-The system evaluates models using:
-- **R² Score**: Coefficient of determination
-- **RMSE**: Root Mean Square Error
-- **MAE**: Mean Absolute Error
-- **MAPE**: Mean Absolute Percentage Error
-
-## 🚨 Troubleshooting
-
-### Common Issues
-
-1. **API Connection Error**
-   - Check internet connection
-   - Verify API endpoint availability
-   - Check latitude/longitude coordinates
-
-2. **Data Loading Error**
-   - Ensure CSV file exists in Data/ folder
-   - Check file permissions
-   - Verify CSV format matches expected structure
-
-3. **Model Training Error**
-   - Ensure sufficient training data
-   - Check for missing values in features
-   - Verify feature column names match
-
-4. **Memory Issues**
-   - Reduce dataset size for testing
-   - Use smaller Random Forest parameters
-   - Process data in chunks
-
-### Error Messages
-
-- `❌ Failed to fetch weather data`: API connection issue
-- `❌ Error cleaning data`: Data preprocessing problem
-- `❌ Error training model`: Model training failure
-- `❌ Error making predictions`: Prediction generation issue
-
-## 🔮 Future Enhancements
-
-### Planned Features
-- **Real-time Dashboard**: Web interface for live monitoring
-- **Multiple Weather APIs**: Fallback and redundancy
-- **Advanced ML Models**: Deep learning and ensemble methods
-- **Weather Forecasting**: Multi-day predictions
-- **Energy Optimization**: Load balancing and storage optimization
-
-### Model Improvements
-- **Hyperparameter Tuning**: Grid search and optimization
-- **Feature Selection**: Automated feature importance analysis
-- **Cross-validation**: K-fold cross-validation for robust evaluation
-- **Model Ensembling**: Combine multiple algorithms
-
-## 📚 Technical Details
-
-### Dependencies
-- **pandas**: Data manipulation and analysis
-- **numpy**: Numerical computing
-- **scikit-learn**: Machine learning algorithms
-- **requests**: HTTP library for API calls
-- **joblib**: Model persistence
-- **matplotlib**: Data visualization
-- **seaborn**: Statistical data visualization
-
-### System Requirements
-- **Python**: 3.7 or higher
-- **Memory**: Minimum 4GB RAM
-- **Storage**: 1GB free space
-- **Internet**: Required for API calls
-
-### Performance
-- **Training Time**: 1-5 minutes (depending on data size)
-- **Prediction Time**: <1 second per hour
-- **Memory Usage**: 100-500MB during training
-- **Storage**: ~50MB for trained models
-
-## 🤝 Contributing
-
-### Development Setup
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
-
-### Code Style
-- Follow PEP 8 guidelines
-- Add docstrings for all functions
-- Include type hints where possible
-- Write clear commit messages
-
-## 📄 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## 📞 Support
-
-For questions and support:
-- Create an issue in the repository
-- Check the troubleshooting section
-- Review the error logs
-- Verify system requirements
-
-## 🎉 Acknowledgments
-
-- Open-Meteo API for weather data
-- Scikit-learn for machine learning algorithms
-- Python community for excellent libraries
-- Contributors and users of this system
-
----
-
-**Note**: This system is designed for educational and research purposes. For production use, please ensure proper testing, validation, and compliance with local regulations.
+- Real generation logs are not available, so training targets are synthetic:
+  solar from cloud cover and temperature during 6 AM - 6 PM, wind from wind speed cubed.
+- `data/weather_last_year_data .csv` is the older dataset used in the notebook.
