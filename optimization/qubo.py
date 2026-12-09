@@ -10,16 +10,16 @@ candidate battery move (positive = charging). The candidates come from the
 forecast itself: stay idle, cover only the critical loads, cover half or all
 of the shortfall, or store the surplus.
 
-Because exactly one move is picked per hour, the real hourly cost
-(unmet load penalties, curtailment, cycling) can be written as linear
-terms. The one-hot rule, battery limits and the value of energy kept for
-later become quadratic terms.
+Because exactly one move is picked per hour, the cost of every pair of
+moves (hourly penalties with real battery limits, minus the value of
+energy kept for later) can be written exactly as a quadratic term. The
+one-hot rule is a quadratic penalty on top.
 """
 from typing import Callable, Dict, List, Tuple
 
 from qiskit_optimization import QuadraticProgram
 
-from optimization.dispatch import hour_dispatch, soc_change
+from optimization.dispatch import apply_move
 
 
 def battery_levels(max_rate: float, steps: int = 2) -> List[float]:
@@ -65,51 +65,33 @@ def build_window_qubo(
     gen / demand hold the hours of this window (1 or 2 hours), levels[h] the
     moves allowed in hour h (same count for every hour).
 
-    end_value(soc) is what the energy left in the battery is worth to the rest
-    of the day. With one-hot variables any function of (move in hour 0,
-    move in hour 1) is just sum f(i, j) * z0_i * z1_j, so the end-of-window
-    battery value and the soc limits are both exact quadratic terms.
+    With one-hot variables any function of (move in hour 0, move in hour 1)
+    is just sum f(i, j) * z0_i * z1_j. So every combination is simulated with
+    the real battery limits, scored (hourly penalties minus the value of
+    energy left for later), and that score goes straight into the QUBO.
     """
     W = len(gen)
     if W not in (1, 2):
         raise ValueError("window must be 1 or 2 hours")
     K = len(levels[0])
-    cap = bat["capacity"]
     names = [[f"z_{h}_{k}" for k in range(K)] for h in range(W)]
 
-    # hourly cost and battery change for every move
-    cost = [[0.0] * K for _ in range(W)]
-    delta = [[0.0] * K for _ in range(W)]
-    for h in range(W):
-        for k, lv in enumerate(levels[h]):
-            res = hour_dispatch(gen[h], lv, demand[h], P)
-            cost[h][k] = res["cost"]
-            delta[h][k] = soc_change(res["charge"] - res["discharge"], bat["eta_c"], bat["eta_d"])
-
-    def bad_soc(x):
-        return x < -1e-9 or x > cap + 1e-9
-
-    # combined end-of-window term and feasibility for each combination of moves
     combos = [(i,) for i in range(K)] if W == 1 else [(i, j) for i in range(K) for j in range(K)]
-    pair_term, pair_bad = {}, {}
+    score = {}
     for c in combos:
-        soc = soc_start
-        bad = False
+        soc, total = soc_start, 0.0
         for h, k in enumerate(c):
-            soc += delta[h][k]
-            bad = bad or bad_soc(soc)
-        pair_term[c] = -end_value(min(max(soc, 0.0), cap))
-        pair_bad[c] = bad
+            res, soc = apply_move(soc, gen[h], levels[h][k], demand[h], bat, P)
+            total += res["cost"]
+        score[c] = total - end_value(soc)
 
-    # shift so every pair term is >= 0, otherwise picking two moves in one
-    # hour would "collect" the battery value twice and beat the one-hot penalty
-    base = min(pair_term.values())
-    pair_term = {c: v - base for c, v in pair_term.items()}
+    # shift so every term is >= 0, otherwise picking two moves in one hour
+    # could "collect" a negative score twice and beat the one-hot penalty
+    base = min(score.values())
+    score = {c: v - base for c, v in score.items()}
 
-    # penalty has to beat any possible gain from breaking a rule
-    spread = sum(max(row) - min(row) for row in cost)
-    spread += max(pair_term.values())
-    A = 2.0 * spread + 10.0
+    # one-hot penalty has to beat any possible gain from breaking the rule
+    A = 2.0 * max(score.values()) + 10.0
 
     linear: Dict[str, float] = {}
     quadratic: Dict[Tuple[str, str], float] = {}
@@ -126,16 +108,15 @@ def build_window_qubo(
         # A * (sum_k z - 1)^2  ->  -A*z_k  +  2A*z_i*z_j  +  A
         constant += A
         for k in range(K):
-            add_lin(names[h][k], cost[h][k] - A)
+            add_lin(names[h][k], -A)
             for j in range(k + 1, K):
                 add_quad(names[h][k], names[h][j], 2.0 * A)
 
-    for c in combos:
-        extra = pair_term[c] + (A if pair_bad[c] else 0.0)
+    for c, v in score.items():
         if W == 1:
-            add_lin(names[0][c[0]], extra)
+            add_lin(names[0][c[0]], v)
         else:
-            add_quad(names[0][c[0]], names[1][c[1]], extra)
+            add_quad(names[0][c[0]], names[1][c[1]], v)
 
     qp = QuadraticProgram(name="microgrid_window")
     for row in names:
