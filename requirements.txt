@@ -4,6 +4,7 @@ pandas==2.2.3
 scikit-learn==1.6.1
 requests>=2.31
 matplotlib>=3.8
+seaborn>=0.13
 
 # phase 2 - classical optimization
 pulp==2.9.0
