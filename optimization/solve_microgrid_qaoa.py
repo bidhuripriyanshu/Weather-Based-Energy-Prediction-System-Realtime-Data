@@ -1,173 +1,135 @@
+import time
 from typing import Dict, List, Any
-import numpy as np
 
-from optimization.microgrid_model import build_microgrid_model
-from optimization.qubo import build_quadratic_program
-
-try:
-	import pulp
-	from qiskit_aer.primitives import Sampler as AerSampler
-	from qiskit_algorithms import QAOA
-	from qiskit_optimization.algorithms import MinimumEigenOptimizer
-except ImportError as e:
-	print(f"Missing dependencies: {e}")
-	print("Install with: pip install pulp qiskit qiskit-optimization qiskit-aer qiskit-algorithms")
-	pulp = None
+from optimization.microgrid_model import (
+    LOAD_NAMES, battery_settings, default_loads, penalties, schedule_penalty,
+)
+from optimization.dispatch import apply_move
+from optimization.qubo import candidate_levels, build_window_qubo, decode_levels
+from optimization.solve_microgrid import solve_microgrid
+from optimization.solve_qaoa import solve_quadratic_program, solve_exact
 
 
 def solve_microgrid_classical(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict) -> Dict[str, Any]:
-	"""Classical MILP solver for comparison"""
-	try:
-		import pulp
-	except ImportError:
-		raise ImportError("pulp not installed")
-	
-	model, vars_dict = build_microgrid_model(gen_kwh, loads, battery, params)
-	status = model.solve(pulp.PULP_CBC_CMD(msg=False))
-	status_str = pulp.LpStatus[status]
-
-	def values(name: str) -> List[float]:
-		return [float(v.value()) for v in vars_dict[name]]
-
-	return {
-		"method": "Classical MILP",
-		"status": status_str,
-		"total_penalty": float(pulp.value(model.objective)),
-		"charge_kWh": values("charge"),
-		"discharge_kWh": values("discharge"),
-		"soc_kWh": values("soc"),
-		"hospital_served_kWh": values("hospital_served"),
-		"school_served_kWh": values("school_served"),
-		"homes_served_kWh": values("homes_served"),
-		"hospital_unmet_kWh": values("hospital_unmet"),
-		"school_unmet_kWh": values("school_unmet"),
-		"homes_unmet_kWh": values("homes_unmet"),
-		"curtail_kWh": values("curtail"),
-	}
+    return solve_microgrid(gen_kwh, loads, battery, params)
 
 
-def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict, 
-                        reps: int = 2, shots: int = 2048) -> Dict[str, Any]:
-	"""Quantum-inspired QAOA solver for microgrid optimization"""
-	
-	# Build simplified QUBO for quantum solver
-	# Convert loads to demand format for QUBO
-	total_demand = []
-	for h in range(24):
-		hospital_demand = loads.get("hospital_kWh", [2.0] * 24)[h]
-		school_demand = loads.get("school_kWh", [1.0 if 6 <= h <= 18 else 0.0 for h in range(24)])[h]
-		homes_demand = loads.get("homes_kWh", [0.8] * 24)[h]
-		total_demand.append(hospital_demand + school_demand + homes_demand)
-	
-	# Create dummy grid params for QUBO
-	grid = {"price_buy_per_kWh": 0.0, "price_sell_per_kWh": 0.0, "export_limit_kW": 0.0, "import_limit_kW": 0.0}
-	
-	qp = build_quadratic_program(gen_kwh, total_demand, battery, grid, params, unit_kwh=1.0, levels=3)
-	
-	# Solve with QAOA
-	from qiskit_algorithms.optimizers import COBYLA
-	sampler = AerSampler()
-	optimizer = COBYLA()
-	qaoa = QAOA(sampler=sampler, optimizer=optimizer, reps=reps)
-	min_eigen_optimizer = MinimumEigenOptimizer(qaoa)
-	result = min_eigen_optimizer.solve(qp)
-	
-	# Decode quantum result back to microgrid format
-	x = result.x
-	vars_list = [v.name for v in qp.variables]
-	
-	# Initialize arrays
-	charge = [0.0] * 24
-	discharge = [0.0] * 24
-	soc = [10.0] * 24  # Start with initial SOC
-	hospital_served = [0.0] * 24
-	school_served = [0.0] * 24
-	homes_served = [0.0] * 24
-	hospital_unmet = [0.0] * 24
-	school_unmet = [0.0] * 24
-	homes_unmet = [0.0] * 24
-	curtail = [0.0] * 24
-	
-	# Decode quantum variables (simplified mapping)
-	for h in range(24):
-		# Map quantum variables to microgrid actions
-		# This is a simplified decoding - in practice you'd need more sophisticated mapping
-		charge_idx = h * 7  # Approximate mapping
-		discharge_idx = h * 7 + 1
-		
-		if charge_idx < len(x):
-			charge[h] = x[charge_idx] * 2.0  # Scale to reasonable values
-		if discharge_idx < len(x):
-			discharge[h] = x[discharge_idx] * 2.0
-		
-		# Update SOC
-		if h < 23:
-			soc[h + 1] = max(0, min(20, soc[h] + charge[h] * 0.95 - discharge[h] / 0.95))
-		
-		# Estimate load serving (simplified)
-		available = gen_kwh[h] + discharge[h] - charge[h]
-		hospital_demand = loads.get("hospital_kWh", [2.0] * 24)[h]
-		school_demand = loads.get("school_kWh", [1.0 if 6 <= h <= 18 else 0.0 for h in range(24)])[h]
-		homes_demand = loads.get("homes_kWh", [0.8] * 24)[h]
-		
-		# Priority serving
-		hospital_served[h] = min(available, hospital_demand)
-		available -= hospital_served[h]
-		hospital_unmet[h] = hospital_demand - hospital_served[h]
-		
-		school_served[h] = min(available, school_demand)
-		available -= school_served[h]
-		school_unmet[h] = school_demand - school_served[h]
-		
-		homes_served[h] = min(available, homes_demand)
-		available -= homes_served[h]
-		homes_unmet[h] = homes_demand - homes_served[h]
-		
-		curtail[h] = max(0, available)
-	
-	# Calculate total penalty
-	total_penalty = (
-		sum(hospital_unmet) * 1000.0 +
-		sum(school_unmet) * 100.0 +
-		sum(homes_unmet) * 10.0 +
-		sum(curtail) * 1.0 +
-		sum(charge) * 0.1 + sum(discharge) * 0.1
-	)
-	
-	return {
-		"method": f"QAOA (reps={reps}, shots={shots})",
-		"status": "Optimal" if result.fval is not None else "Infeasible",
-		"total_penalty": total_penalty,
-		"charge_kWh": charge,
-		"discharge_kWh": discharge,
-		"soc_kWh": soc,
-		"hospital_served_kWh": hospital_served,
-		"school_served_kWh": school_served,
-		"homes_served_kWh": homes_served,
-		"hospital_unmet_kWh": hospital_unmet,
-		"school_unmet_kWh": school_unmet,
-		"homes_unmet_kWh": homes_unmet,
-		"curtail_kWh": curtail,
-		"quantum_fval": result.fval,
-	}
+def _hourly_demand(loads: Dict, H: int) -> List[Dict[str, float]]:
+    fallback = default_loads(H)
+    series = {n: loads.get(f"{n}_kWh", fallback[f"{n}_kWh"]) for n in LOAD_NAMES}
+    return [{n: float(series[n][h]) for n in LOAD_NAMES} for h in range(H)]
 
 
-def compare_solvers(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict) -> Dict[str, Any]:
-	"""Compare classical vs quantum solvers"""
-	print("Solving with Classical MILP...")
-	classical_result = solve_microgrid_classical(gen_kwh, loads, battery, params)
-	
-	print("Solving with QAOA...")
-	quantum_result = solve_microgrid_qaoa(gen_kwh, loads, battery, params)
-	
-	return {
-		"classical": classical_result,
-		"quantum": quantum_result,
-		"comparison": {
-			"classical_penalty": classical_result["total_penalty"],
-			"quantum_penalty": quantum_result["total_penalty"],
-			"penalty_ratio": quantum_result["total_penalty"] / max(classical_result["total_penalty"], 1e-6),
-			"classical_status": classical_result["status"],
-			"quantum_status": quantum_result["status"]
-		}
-	}
+def solve_microgrid_qaoa(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
+                         reps: int = 2, shots: int = 2048, window: int = 2, restarts: int = 3,
+                         use_exact: bool = False, seed: int = 42,
+                         verbose: bool = True) -> Dict[str, Any]:
+    """
+    Rolling-horizon schedule: build a QUBO for each window, solve it with QAOA
+    (or exactly, if use_exact=True), apply the decoded battery moves and move on.
+    """
+    H = len(gen_kwh)
+    bat = battery_settings(battery, params)
+    P = penalties(params)
+    demand = _hourly_demand(loads, H)
+
+    # stored energy: reserve for hospital/school is worth a lot, the rest a bit less than homes
+    crit_w = min(P["P_hospital_unmet"], P["P_school_unmet"]) * bat["eta_d"]
+    home_w = float(params.get("store_value_factor", 0.8)) * P["P_homes_unmet"] * bat["eta_d"]
+
+    # reserve needed at each hour for later critical gaps, worked backwards
+    need = [0.0] * (H + 1)
+    for h in range(H - 1, -1, -1):
+        crit = demand[h]["hospital"] + demand[h]["school"]
+        gap = max(0.0, crit - gen_kwh[h])
+        spare = min(max(0.0, gen_kwh[h] - sum(demand[h].values())), bat["max_c"])
+        need[h] = min(bat["capacity"], max(0.0, need[h + 1] + gap / bat["eta_d"] - spare * bat["eta_c"]))
+
+    schedule = {key: [] for key in ["charge", "discharge", "soc", "curtail"] +
+                [f"{n}_{s}" for n in LOAD_NAMES for s in ("served", "unmet")]}
+
+    soc = bat["soc0"]
+    windows, matched, broken = 0, 0, 0
+    start = time.perf_counter()
+
+    for w0 in range(0, H, window):
+        hrs = list(range(w0, min(w0 + window, H)))
+        reserve = need[hrs[-1] + 1]
+        later = range(hrs[-1] + 1, H)
+        any_gap = sum(max(0.0, sum(demand[h].values()) - gen_kwh[h]) for h in later)
+        crit_gap = sum(max(0.0, demand[h]["hospital"] + demand[h]["school"] - gen_kwh[h]) for h in later)
+        extra_w = home_w if any_gap > crit_gap + 1e-6 else 0.0
+
+        def end_value(e, reserve=reserve, extra_w=extra_w):
+            return crit_w * min(e, reserve) + extra_w * max(0.0, e - reserve)
+
+        levels = [candidate_levels(gen_kwh[h], demand[h], bat, soc) for h in hrs]
+        qp, meta = build_window_qubo(
+            [gen_kwh[h] for h in hrs], [demand[h] for h in hrs],
+            soc, bat, P, levels, end_value,
+        )
+
+        exact = solve_exact(qp)
+        if use_exact:
+            sol = exact
+        else:
+            sol = solve_quadratic_program(qp, reps=reps, shots=shots, seed=seed + w0, restarts=restarts)
+            if abs(sol["fval"] - exact["fval"]) < 1e-6:
+                matched += 1
+
+        chosen, valid = decode_levels(sol["x"], meta)
+        broken += 0 if valid else 1
+        windows += 1
+
+        for h, lv in zip(hrs, chosen):
+            res, soc = apply_move(soc, gen_kwh[h], lv, demand[h], bat, P)
+            for key in schedule:
+                schedule[key].append(round(soc, 6) if key == "soc" else round(res[key], 6))
+
+        if verbose:
+            tag = "exact" if use_exact else "qaoa"
+            moves = ", ".join(f"{lv:+.2f}" for lv in chosen)
+            print(f"  window {hrs[0]:02d}-{hrs[-1]:02d}h [{tag}] battery=[{moves}] soc_end={soc:.2f}")
+
+    elapsed = time.perf_counter() - start
+    result = {f"{k}_kWh": v for k, v in schedule.items()}
+    result["generation_kWh"] = [float(g) for g in gen_kwh]
+    result["total_penalty"] = schedule_penalty(result, params)
+    result["solve_time_s"] = elapsed
+    result["status"] = "Feasible" if broken == 0 else f"Repaired ({broken} window(s))"
+    result["qubits_per_window"] = window * 5
+    result["windows"] = windows
+    if use_exact:
+        result["method"] = "Rolling QUBO (exact eigensolver)"
+    else:
+        result["method"] = f"Rolling QUBO + QAOA (reps={reps}, shots={shots}, restarts={restarts})"
+        result["qaoa_hit_optimum"] = f"{matched}/{windows}"
+    return result
+
+
+def compare_solvers(gen_kwh: List[float], loads: Dict, battery: Dict, params: Dict,
+                    reps: int = 2, shots: int = 2048, restarts: int = 3) -> Dict[str, Any]:
+    print("Solving with Classical MILP...")
+    classical = solve_microgrid_classical(gen_kwh, loads, battery, params)
+
+    print("Solving the same windows exactly (classical check of the QUBO)...")
+    exact = solve_microgrid_qaoa(gen_kwh, loads, battery, params, use_exact=True, verbose=False)
+
+    print("Solving with QAOA on the Aer simulator...")
+    quantum = solve_microgrid_qaoa(gen_kwh, loads, battery, params, reps=reps, shots=shots, restarts=restarts)
+
+    base = max(classical["total_penalty"], 1e-6)
+    return {
+        "classical": classical,
+        "qubo_exact": exact,
+        "quantum": quantum,
+        "comparison": {
+            "classical_penalty": classical["total_penalty"],
+            "qubo_exact_penalty": exact["total_penalty"],
+            "quantum_penalty": quantum["total_penalty"],
+            "penalty_ratio": quantum["total_penalty"] / base,
+            "classical_status": classical["status"],
+            "quantum_status": quantum["status"],
+            "qaoa_hit_optimum": quantum["qaoa_hit_optimum"],
+        },
+    }

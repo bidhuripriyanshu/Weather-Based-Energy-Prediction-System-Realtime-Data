@@ -1,0 +1,21 @@
+# core / phase 1
+numpy>=1.26,<2.3
+pandas==2.2.3
+scikit-learn==1.6.1
+requests>=2.31
+matplotlib>=3.8
+seaborn>=0.13
+
+# phase 2 - classical optimization
+pulp==2.9.0
+
+# phase 3 - quantum optimization
+qiskit==1.4.2
+qiskit-aer==0.17.1
+qiskit-algorithms==0.3.1
+qiskit-optimization==0.6.1
+
+# notebook (jupyter-notebook/phase2_microgrid_optimization.ipynb)
+notebook>=7.0
+ipykernel>=6.29
+nbconvert>=7.0
