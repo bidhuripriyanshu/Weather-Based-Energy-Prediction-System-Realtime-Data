@@ -53,14 +53,19 @@ docs/                      phase 2/3 reports, phase 2 team guide (.docx), images
 
 ## Setup
 
-Python 3.10 - 3.13 (3.13 tested on Windows 11).
+Python 3.10 - 3.13 (3.13 tested on Windows 11). Python 3.14 is too new for the
+pinned packages; on Windows use `py -3.13` to create the venv.
 
 ```bash
-python -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # Linux / macOS
 pip install -r requirements.txt
+python -m ipykernel install --user --name microgrid-venv --display-name "Python (microgrid .venv)"
 ```
+
+The last line registers the venv as a Jupyter kernel. The notebooks use it, so
+pick **Python (microgrid .venv)** if VS Code or Jupyter asks for a kernel.
 
 Versions are pinned on purpose: `qiskit-algorithms 0.3.1` needs Qiskit 1.x and
 the V1 Aer sampler. On Windows with Smart App Control turned on, some newer
@@ -82,7 +87,8 @@ python simulation/run_qpso.py --wear 0.5     # same with non-linear battery wear
 python simulation/run_quantum_comparison.py  # MILP vs QPSO vs QAOA (~2 min)
 ```
 
-Or run all of phase 2 in the notebook (live data, diagrams and charts):
+Or run all of phase 2 in the notebook (live data, diagrams and charts),
+with the **Python (microgrid .venv)** kernel:
 
 ```bash
 python -m notebook jupyter-notebook/phase2_microgrid_optimization.ipynb
