@@ -126,13 +126,13 @@ the Aer simulator and every window is also solved exactly to check the answer.
 
 ## Sample result (live Open-Meteo forecast for 2026-12-11)
 
-Generation 110.4 kWh (solar 22.8 + wind 87.6), demand 103.9 kWh.
+Generation 110.4 kWh (solar 23.0 + wind 87.4), demand 103.9 kWh.
 
 | Method | Penalty | Hospital unmet | School unmet | Homes unmet | Time |
 |--------|--------:|------:|------:|------:|-----:|
-| MILP | 142.06 | 0 | 0 | 11.37 kWh | 0.04 s |
-| QPSO | 142.06 | 0 | 0 | 11.37 kWh | ~3 s |
-| QAOA | 142.06 | 0 | 0 | 11.37 kWh | ~70-90 s |
+| MILP | 140.96 | 0 | 0 | 11.27 kWh | 0.04 s |
+| QPSO | 140.96 | 0 | 0 | 11.27 kWh | ~3 s |
+| QAOA | 140.96 | 0 | 0 | 11.27 kWh | ~70-90 s |
 
 QAOA matched the exact window optimum in 12/12 windows. Results change with
 each day's weather.
