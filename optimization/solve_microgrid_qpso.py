@@ -89,7 +89,7 @@ def solve_microgrid_qpso(gen_kwh: List[float], loads: Dict, battery: Dict, param
     result["generation_kWh"] = gen.tolist()
     result["total_penalty"] = schedule_penalty(result, params)
     result["solve_time_s"] = elapsed
-    result["status"] = "Converged" if res["iterations"] < max_iter else "Max iterations"
+    result["status"] = "Converged early" if res["iterations"] < max_iter else "Completed"
     result["method"] = f"QPSO (particles={n_particles}, iters={res['iterations']})"
     result["convergence"] = res["history"]
     return result
